@@ -4,7 +4,9 @@ Windows 上的美国节点管理器。面板从公开订阅获取候选节点，
 
 ## 首次安装
 
-使用 Windows x64，安装带有 Python Launcher、Tk 和 pip 的 Python 3.14。系统需提供 curl.exe，专用浏览器功能需要 Microsoft Edge。在项目文件夹中打开 PowerShell，依次运行以下命令。
+使用 Windows x64，安装带有 Python Launcher、Tk 和 pip 的 Python 3.14。系统需提供 curl.exe，专用浏览器功能需要 Microsoft Edge。
+
+[下载源码 ZIP](https://github.com/aminasada18-byte/VPNGate-US/archive/refs/heads/main.zip) 后解压，或运行 `git clone https://github.com/aminasada18-byte/VPNGate-US.git`。在包含 `requirements.txt` 的项目文件夹中打开 PowerShell，依次运行以下命令。
 
 ```powershell
 py -3.14 -m pip install -r requirements.txt
@@ -27,8 +29,14 @@ py -3.14 -X utf8 install_core.py
 
 如需全机模式，先退出面板和其他代理，再以管理员身份运行 **全机 VPN（可选）.cmd**。按 Ctrl+C 结束。全机模式接管公网 IPv4，不覆盖 IPv6、内网和全部 DNS 场景。断线后系统可能恢复直连。详见[使用说明](使用说明.txt)。
 
-## 测试与来源
+## 测试与反馈
 
 安装 Python 依赖后可运行 `py -3.14 dev/test_selector.py`，离线检查选线、回退和严格模式。订阅、浏览器配置、测速历史及其他运行数据保存在本机，未纳入版本控制。
 
-VPN Gate 解析逻辑改编自 [ZJH233-tech/vpngate-clean-mihomo](https://github.com/ZJH233-tech/vpngate-clean-mihomo/tree/0feaaae45a3b0fc6287d75dffd25de8ea58f571e)，保留[原项目 MIT 许可](LICENSE.upstream)。Mihomo 单独下载，遵循[内核项目许可](https://github.com/MetaCubeX/mihomo/blob/v1.19.35/LICENSE)。
+欢迎通过 [Issues](https://github.com/aminasada18-byte/VPNGate-US/issues) 反馈问题，或提交 Pull Request。请提供 Windows 和 Python 版本、复现步骤及脱敏后的报错。请勿上传 `data/`、完整日志、订阅凭据、个人 IP 或浏览器资料。
+
+## 开源许可与来源
+
+本项目的原创代码和文档采用 [MIT 许可证](LICENSE)。VPN Gate 解析逻辑改编自 [ZJH233-tech/vpngate-clean-mihomo](https://github.com/ZJH233-tech/vpngate-clean-mihomo/tree/0feaaae45a3b0fc6287d75dffd25de8ea58f571e)，保留[上游版权声明和许可](LICENSE.upstream)。
+
+仓库不包含 Mihomo 内核、PyYAML 安装包或节点订阅数据。单独下载的 [Mihomo](https://github.com/MetaCubeX/mihomo/blob/v1.19.35/LICENSE) 和 [PyYAML](https://github.com/yaml/pyyaml/blob/main/LICENSE) 各自沿用原项目许可。公开节点和外部查询服务由第三方提供，来源见[使用说明](使用说明.txt)。

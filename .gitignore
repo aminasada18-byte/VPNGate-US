@@ -1,0 +1,19 @@
+# Local subscriptions, credentials, browser profile, tunnel sessions and binaries
+/data/
+/bin/
+/upstream/
+/dev/*
+!/dev/test_selector.py
+/美国*实测.md
+__pycache__/
+*.py[cod]
+.venv/
+.env*
+*.log
+*.key
+*.pem
+*.ovpn
+*.yaml
+*.yml
+*.zip
+*.exe

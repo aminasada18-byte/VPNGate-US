@@ -27,7 +27,7 @@ class Selection(unittest.TestCase):
         self.history={n['ip']:{'speed':1} for n in self.nodes}
         self.data={1:[1],2:[30,1,1],3:[12,13,14],4:[2]}
         self.profile={n['ip']:'dc' for n in self.nodes}
-    def pick(self,skip=(),manual=False,policy=nw.PREFER):
+    def pick(self,skip=(),manual=False,policy=nw.PREFER,quick=False):
         def measure(port):
             value=self.data[port].pop(0)
             if value==0:raise RuntimeError()
@@ -36,7 +36,44 @@ class Selection(unittest.TestCase):
                             Tunnel=FakeTunnel,speed=measure,record=lambda *args:None,
                             exit_profile=lambda ip:{'kind':self.profile[ip]},
                             request=lambda port,*a:'entry'+str(port)) :
-            return g.find_tunnel(self.nodes,set(skip),self.stop,lambda _:None,self.history,manual,policy)
+            return g.find_tunnel(self.nodes,set(skip),self.stop,lambda _:None,self.history,manual,policy,quick)
+    def test_quick_no_download(self):
+        self.nodes=self.nodes[:1]
+        t=self.pick(quick=True)
+        self.assertFalse(t.manual)
+        self.assertEqual(t.port,1)
+        self.assertEqual(self.data[1],[1])
+    def test_download_service_unavailable(self):
+        self.data={i:[0] for i in self.data}
+        t=self.pick()
+        self.assertEqual((t.port,t.rate,t.samples),(1,0,[]))
+        self.assertTrue(all(x.closed or x is t for x in opened))
+    def test_trace_backup(self):
+        with patch.object(g,'request',side_effect=[OSError(),'ip=1.2.3.4\nloc=US']):
+            self.assertEqual(g.us_trace(5000),'1.2.3.4')
+    def test_reject_explicit_non_us(self):
+        with patch.object(g,'request',side_effect=['ip=1.2.3.4\nloc=DE','ip=1.2.3.4\nloc=US']) as req:
+            with self.assertRaises(RuntimeError):g.us_trace(5000)
+            self.assertEqual(req.call_count,1)
+    def test_web_probe_requires_real_content(self):
+        with patch.object(g,'request',return_value='<html>Blocked</html>'):
+            with self.assertRaises(RuntimeError):g.web_check(5000)
+        with patch.object(g,'request',side_effect=[OSError(),'<title>Success</title>']):
+            g.web_check(5000)
+    def test_exit_without_web_access_is_rejected(self):
+        with patch.object(g,'us_trace',return_value='1.2.3.4'),patch.object(g,'web_check',side_effect=RuntimeError):
+            with self.assertRaises(RuntimeError):g.Tunnel.verify(FakeTunnel(self.nodes[0]),set())
+    def test_quick_enforces_strict(self):
+        self.nodes[0]['proxy']['type']='openvpn'
+        with self.assertRaises(RuntimeError):self.pick(policy=nw.STRICT,quick=True)
+        self.assertTrue(all(t.closed for t in opened))
+    def test_short_download_cannot_be_reported(self):
+        with patch.object(g,'request',return_value='100 1250000'):
+            with self.assertRaises(RuntimeError):g.speed(5000)
+    def test_new_web_result_beats_stale_high_speed(self):
+        h={'entry1':{'web_ok':g.time.time()-90000,'speed':200,'bytes':g.SAMPLE},
+           'entry2':{'web_ok':g.time.time(),'ms':1000}}
+        self.assertEqual(g.ordered(self.nodes,h)[0]['ip'],'entry2')
     def test_median_over_peak_and_delay(self):
         t=self.pick()
         self.assertEqual((t.port,t.rate),(3,13))

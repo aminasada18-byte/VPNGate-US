@@ -52,12 +52,14 @@ def main():
     nodes,warning=g.load_nodes(not g.US_FILE.exists() or time.time()-g.US_FILE.stat().st_mtime>900)
     if warning:print(warning)
     nodes=[s for s in nodes if s['proxy']['type'] in ('ss','openvpn')]
-    candidate=g.find_tunnel(nodes,set(),threading.Event(),print,g.read_json(g.HISTORY),policy=policy)
+    candidate=g.find_tunnel(nodes,set(),threading.Event(),print,g.recent_history(),policy=policy)
     try:
         g.record(candidate)
         if candidate.fallback:print('本轮未找到合格住宅出口，使用备用线路。')
         print('网络类型',nw.LABEL[candidate.profile['kind']],candidate.profile.get('org',''))
-        print('美国出口',candidate.ip,'  下载速度',candidate.rate,'Mbps')
+        print('美国出口',candidate.ip,'  HTTPS 网页已验证')
+        if candidate.rate:print('下载速度',candidate.rate,'Mbps')
+        else:print('测速未完成，已选择能打开网页的线路。')
         node=candidate.node
     finally:
         candidate.close()

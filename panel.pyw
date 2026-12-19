@@ -41,10 +41,12 @@ class Dashboard:
         self.events=queue.Queue()
         self.busy=False
         self.cancel=threading.Event()
-        self.history=g.read_json(g.HISTORY)
-        self.history={k:v for k,v in self.history.items() if time.time()-v.get('ts',0)<86400}
+        self.history=g.recent_history()
+        self.auto_start='--connect' in sys.argv
+        self.next_probe=0
+        self.probing=None
+        self.missed=0
         self.last_attempt=0
-        self.next_home_check=0
         self.status=tk.StringVar(value='正在读取节点')
         self.priority=tk.StringVar(value='住宅优先')
         self.mode=tk.StringVar(value=next(iter(MODES)))
@@ -74,13 +76,16 @@ class Dashboard:
         main.pack(fill='both',expand=True)
         actions=tk.Frame(main,bg=BG)
         actions.pack(fill='x')
-        self.connect=button(actions,'测速选最快',self.start,True)
+        self.quick=button(actions,'快速连接',lambda:self.start(quick=True),True)
+        self.connect=button(actions,'测速选最快',self.start)
         self.change=button(actions,'换 IP',self.start)
         self.stop=button(actions,'断开',self.disconnect)
         self.browse=button(actions,'打开专用浏览器',self.browser)
         self.speed=button(actions,'测速',self.test)
-        for btn in (self.connect,self.change,self.stop,self.browse,self.speed): btn.pack(side='left',padx=(0,8))
-        self.route=ttk.Combobox(actions,textvariable=self.mode,values=list(MODES),state='readonly',font=(FONT,10),width=24)
+        for btn in (self.quick,self.connect,self.change,self.stop,self.browse,self.speed):
+            btn.configure(padx=10)
+            btn.pack(side='left',padx=(0,6))
+        self.route=ttk.Combobox(actions,textvariable=self.mode,values=list(MODES),state='readonly',font=(FONT,10),width=14)
         self.route.pack(side='right')
         self.route.bind('<<ComboboxSelected>>',lambda _:self.draw())
         note=tk.Frame(main,bg=BG)
@@ -94,7 +99,7 @@ class Dashboard:
         self.combo=ttk.Combobox(filters,textvariable=self.priority,values=list(nw.OPTIONS),state='readonly',width=16,font=(FONT,10))
         self.combo.pack(side='left')
         self.combo.bind('<<ComboboxSelected>>',self.change_policy)
-        tk.Checkbutton(filters,text='仅看验证通过',variable=self.clean,command=self.draw,bg=BG,fg=MID,
+        tk.Checkbutton(filters,text='近 24 小时网页可用',variable=self.clean,command=self.draw,bg=BG,fg=MID,
                        activebackground=BG,font=(FONT,10)).pack(side='left',padx=10)
         self.manual=button(filters,'连接选中节点',lambda:self.start(True))
         self.manual.pack(side='right')
@@ -122,7 +127,8 @@ class Dashboard:
         root.protocol('WM_DELETE_WINDOW',self.close)
         self.load(not g.US_FILE.exists())
         if g.US_FILE.exists() and time.time()-g.US_FILE.stat().st_mtime>900:
-            self.last_attempt=0
+            # Let the user connect from cache before the scheduled refresh.
+            self.last_attempt=time.time()-870
         root.after(100,self.poll)
 
     @property
@@ -130,7 +136,7 @@ class Dashboard:
 
     def buttons(self):
         live=bool(self.active)
-        for b in (self.manual,self.refresh,self.connect):
+        for b in (self.manual,self.refresh,self.connect,self.quick):
             b.configure(state='disabled' if self.busy else 'normal')
         for b in (self.browse,self.speed,self.change):
             b.configure(state='normal' if live and not self.busy else 'disabled')
@@ -157,7 +163,13 @@ class Dashboard:
         if self.busy: return
         self.last_attempt=time.time()
         self.status.set('正在直连更新美国候选…' if refresh else '正在读取缓存…')
-        self.task(lambda:('nodes',g.load_nodes(refresh)))
+        def read():
+            try:return 'nodes',g.load_nodes(refresh)
+            except ValueError:
+                if refresh:raise
+                self.events.put(('progress','本地缓存不可用，正在重新获取候选节点…'))
+                return 'nodes',g.load_nodes(True)
+        self.task(read)
 
     def change_policy(self,event=None):
         if self.priority.get()=='仅住宅候选' and self.active and self.active.policy!=nw.STRICT:
@@ -185,7 +197,7 @@ class Dashboard:
         if policy==nw.STRICT:ordered=homes
         if policy==nw.PREFER:ordered=homes+[s for s in ordered if s['ip'] not in home_ips]
         for s in ordered:
-            if self.clean.get() and s['ip'] not in self.history:continue
+            if self.clean.get() and time.time()-self.history.get(s['ip'],{}).get('web_ok',0)>86400:continue
             kind=MODES[self.mode.get()]
             if kind and s['proxy']['type']!=kind:continue
             ip=s['ip']
@@ -198,18 +210,19 @@ class Dashboard:
             org=m.get('org') or '—'
             row=[network,ip,p['type'].upper(),h['exit'] if h else '—',
                  org[:16]+('…' if len(org)>16 else ''),
-                 '使用中' if live else time.strftime('%H:%M:%S',time.localtime(h['ts'])) if h else '未验证',
-                 (h.get('speed') or '—') if h and h.get('bytes')==4194304 else '—']
+                 '使用中' if live else time.strftime('%m-%d %H:%M',time.localtime(h['web_ok'])) if h and h.get('web_ok') else '未验证',
+                 (h.get('speed') or '—') if h and h.get('bytes')==g.SAMPLE and time.time()-h.get('tested',0)<86400 else '—']
             tag='live' if live else 'candidate' if ip in home_ips else 'alt' if len(self.visible)%2 else 'base'
             self.tree.insert('','end',iid=ip,values=row,tags=(tag,))
             self.visible.append(s)
-        self.count.configure(text=f'候选节点  {len(self.visible)}')
+        verified=sum(time.time()-self.history.get(s['ip'],{}).get('web_ok',0)<86400 for s in self.visible)
+        self.count.configure(text=f'候选 {len(self.visible)} · 近期可用 {verified}')
         self.hint.configure(text='宽带待验仅代表入口线索，连接后才核验出口。点击任一行查看归属。仅住宅模式不使用备用机房。')
 
-    def start(self,manual=False):
+    def start(self,manual=False,quick=False,failed=None):
         if self.busy: return
         sel=self.tree.selection()
-        nodes=[s for s in self.visible if (s['ip'] in sel if manual else not self.active or s['ip']!=self.active.node['ip'])]
+        nodes=[s for s in self.visible if s['ip']!=failed and (s['ip'] in sel if manual else not self.active or s['ip']!=self.active.node['ip'])]
         if not nodes:
             self.status.set('请先在列表选择节点。' if manual else '没有更多候选，请放宽筛选条件或刷新。')
             return
@@ -222,34 +235,52 @@ class Dashboard:
         self.status.set('正在检测当前出口与连接路径…')
         notify=lambda text:self.events.put(('progress',text))
         policy=nw.OPTIONS[self.priority.get()]
-        self.task(lambda:('tunnel',g.find_tunnel(nodes,exclude,self.cancel,notify,self.history,manual,policy)))
+        self.task(lambda:('tunnel',g.find_tunnel(nodes,exclude,self.cancel,notify,self.history,manual,policy,quick)))
 
     def test(self):
         active=self.active
         def measure():
             try:
-                active.ip=g.us_trace(g.PORT)
+                active.verify(active.blocked)
+                g.web_check(g.PORT)
                 if not g.check_exit(active,active.policy==nw.STRICT):return 'lost',None
             except Exception:
                 if active.policy==nw.STRICT:return 'lost',None
                 raise
             try:
                 return 'speed',g.speed(g.PORT)
-            except (OSError,subprocess.SubprocessError,ValueError):
+            except (OSError,subprocess.SubprocessError,ValueError,RuntimeError):
                 raise RuntimeError('出口复核通过，但下载测速未完成。可重试或更换节点。')
-        self.status.set('正在复核出口并下载 4 MiB 测试数据…')
+        self.status.set('正在复核出口、网页并下载 512 KiB 测试数据…')
         self.task(measure)
 
-    def recheck_home(self):
+    def probe(self):
         active=self.active
+        self.probing=active
         def verify():
             try:
-                active.ip=g.us_trace(g.PORT)
-                if g.check_exit(active,True):return 'rechecked',active
-            except Exception:pass
-            return 'lost',None
-        self.status.set('正在复核当前住宅候选出口…')
-        self.task(verify)
+                ip=g.us_trace(g.PORT)
+                if ip in active.blocked:raise RuntimeError()
+                g.web_check(g.PORT)
+                if active.policy==nw.STRICT:
+                    if g.request(g.PORT,g.IP_URL,9)!=ip or g.exit_profile(ip)['kind']!='home':
+                        raise RuntimeError()
+            except Exception:ip=None
+            self.events.put(('probe',(active,ip)))
+        threading.Thread(target=verify,daemon=True).start()
+
+    def recover(self):
+        previous=self.active
+        if not previous:return
+        strict=previous.policy==nw.STRICT
+        retry=not previous.manual and not strict and previous.policy==nw.OPTIONS[self.priority.get()]
+        self.history.get(previous.node['ip'],{}).pop('web_ok',None)
+        self.disconnect()
+        if retry:
+            self.start(quick=True,failed=previous.node['ip'])
+            if self.busy:self.status.set('当前节点不可用，正在验证其他美国线路…')
+        else:
+            self.status.set('住宅出口复核失败，已断开，未使用备用线路。' if strict else '当前连接已失效，请重新选择节点。')
 
     def poll(self):
         if stop_signal and KERNEL.WaitForSingleObject(stop_signal,0)==0:
@@ -257,6 +288,22 @@ class Dashboard:
             return
         while not self.events.empty():
             kind,val=self.events.get()
+            if kind=='probe':
+                previous,ip=val
+                if previous is self.probing:self.probing=None
+                if previous is not self.active or self.busy:continue
+                if ip:
+                    if self.missed:self.status.set('美国出口和网页访问已恢复。')
+                    self.missed=0
+                    self.next_probe=time.time()+60
+                    previous.ip=ip
+                    self.state.configure(text=f'美国   /   {ip}')
+                else:
+                    self.missed+=1
+                    self.next_probe=time.time()+8
+                    if previous.policy==nw.STRICT or self.missed>=2:self.recover()
+                    else:self.status.set('当前线路未通过检查，8 秒后再次验证…')
+                continue
             if kind=='progress':
                 if not self.cancel.is_set(): self.status.set(val)
                 continue
@@ -266,28 +313,26 @@ class Dashboard:
                 self.status.set('已取消，系统网络设置保持不变。')
             elif kind=='nodes':
                 self.nodes,warn=val
-                self.status.set(warn or ('列表已更新，现有连接不变。' if self.active else '点击「测速选最快」自动选线，或双击一个节点直接连接。'))
+                self.status.set(warn or ('列表已更新，现有连接不变。' if self.active else '点击「快速连接」检查美国出口和网页，或点「测速选最快」多轮比较。'))
             elif kind=='tunnel':
                 self.bridge.switch(val)
-                self.history=g.record(val)
-                self.next_home_check=time.time()+300
+                self.save_result(val)
+                self.missed=0
+                self.next_probe=time.time()+60
                 route=nw.LABEL[val.profile['kind']]+' · '+val.node['proxy']['type'].upper()
                 self.state.configure(text=f"{COUNTRY.get(val.node['cc'],val.node['cc'])}   /   {val.ip}")
-                speed_label=f'下载 {val.rate:.2f} Mbps' if hasattr(val,'rate') else f'首个请求 {val.ms} ms'
-                self.detail.configure(text=f'美国出口已验证   ·   {route}   ·   {speed_label}')
-                self.status.set('本轮未找到合格住宅出口，已连接备用线路。' if val.fallback else '连接成功。点击「打开专用浏览器」即可使用。')
-            elif kind=='rechecked':
-                self.next_home_check=time.time()+300
-                self.history=g.record(val)
-                self.state.configure(text=f'美国   /   {val.ip}')
-                self.status.set('当前住宅候选出口复核通过。')
+                speed_label=f'下载 {val.rate:.2f} Mbps' if getattr(val,'rate',0) else f'网页验证 {val.ms} ms'
+                self.detail.configure(text=f'美国出口和网页已验证   ·   {route}   ·   {speed_label}')
+                note='未找到合格住宅出口，已使用备用线路。' if val.fallback else '连接成功。'
+                if getattr(val,'rate',None)==0:note+='测速未完成，网页可用。'
+                self.status.set(note+'点击「打开专用浏览器」即可使用。')
             elif kind=='lost':
                 self.disconnect()
                 self.status.set('住宅出口复核失败，已断开，未使用备用线路。')
             elif kind=='speed':
-                self.history=g.record(self.active,val)
+                self.save_result(self.active,val)
                 self.state.configure(text=f'美国   /   {self.active.ip}')
-                self.status.set(f'出口复核通过，下载速度约 {val:.2f} Mbps（4 MiB 样本）。')
+                self.status.set(f'出口复核通过，下载速度约 {val:.2f} Mbps（512 KiB 样本）。')
             else:
                 self.status.set(val)
                 if self.bridge and not self.active:
@@ -295,13 +340,20 @@ class Dashboard:
                     self.bridge=None
             self.draw()
             self.buttons()
-        if self.active and self.active.proc.poll()!=None:
-            self.disconnect()
-            self.status.set('内核已退出，请重新连接。')
-        if not self.busy and self.active and self.active.policy==nw.STRICT and time.time()>=self.next_home_check:
-            self.recheck_home()
+            if kind=='nodes' and self.auto_start:
+                self.auto_start=False
+                if not self.cancel.is_set():self.start(quick=True)
+        if not self.busy and self.active:
+            if self.active.proc.poll()!=None:self.recover()
+            elif not self.probing and time.time()>=self.next_probe:self.probe()
         if not self.busy and time.time()-self.last_attempt>900: self.load(True)
         self.root.after(120,self.poll)
+
+    def save_result(self,t,rate=None):
+        try:self.history=g.record(t,rate)
+        except OSError:
+            # A locked cache file must not stop the event loop or health checks.
+            self.history=g.recent_history()
 
     def copy_addr(self):
         self.root.clipboard_clear()
